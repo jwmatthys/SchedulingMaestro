@@ -12,7 +12,7 @@ The pure-domain DTOs and `JuryOptimizer` protocol live in `webapp/backend/app/ju
 
 The optimizer does not read Accompanist ORM tables, current editable Accompanist data, Jury persistence, workbook files, UI state, or solver internals. It does not perform readiness checks, change source assignments, substitute pianists, infer Panels, change Jury Required, persist results, or publish/finalize a result. An adapter outside the pure domain resolves contract data and readiness approval into DTOs.
 
-The Phase 2 implementation is a deterministic earliest-feasible core in `webapp/backend/app/jury_optimizer.py`. It does not call or port `generate_jury_schedule.py` and does not implement a universal optimizer.
+The implementation is a deterministic Pianist-hours-minimizing core (see Objective Strategy) in `webapp/backend/app/jury_optimizer.py`. It does not call or port `generate_jury_schedule.py` and does not implement a universal optimizer.
 
 ## Inputs
 
@@ -83,7 +83,26 @@ Stable UUID ordering must resolve any otherwise equivalent choices. Input order,
 
 ## Objective Strategy
 
-The core follows the authorized priority: preserve hard constraints, keep placing feasible lessons, select earliest completion, use tighter fixed-Pianist availability as a deterministic tie-break, then UUIDs. Each Panel's timeline advances only when an entry or break is committed, avoiding unnecessary internal gaps. Room names and Preferred Start do not add scoring or constraints. This is a simple deterministic strategy, not a weighted objective system.
+The optimizer minimizes paid Pianist time. Among schedules that satisfy every hard constraint, schedules are compared lexicographically (a strict ordering, not weights):
+
+1. Schedule the maximum number of Jury-required Lessons.
+2. Minimize **Pianist Cost**: Total Pianist Hours (minutes) plus the Preferred Start penalty. Each minute a Panel's first Jury starts away from its Preferred Start (earlier or later) costs 6 Pianist minutes, so 10 minutes of deviation equals one extra Pianist hour.
+3. Minimize internal Panel idle time (minutes between a Panel's first Jury start and last Jury end not used by a Jury, Meal Break, or Periodic Break).
+4. Deterministic tie-break on a stable schedule signature of date, start minute, Panel UUID, and Lesson UUID.
+
+The previous objective (earliest feasible completion) is no longer primary; earliest placement now only shapes each greedy construction.
+
+### Total Pianist Hours
+
+A Pianist is on the clock from their earliest Jury until their latest Jury on a date. For each Pianist and Jury Date, utilization is:
+
+`last_assigned_jury_end - first_assigned_jury_start`
+
+It is 0 when the Pianist has no scheduled Jury that date. Gaps between that Pianist's Juries count. Total Pianist Hours is the sum over all Pianists and Jury Dates, counting only scheduled Juries with a fixed Pianist. Example: Pianist A at 9:00, 9:10, 9:20, 9:30 (10-minute Juries) is 40 minutes; Pianist B at 9:00 and 12:00 is 190 minutes; the total is 230 minutes. Because a Panel may start later than Earliest Start, this lets Panels shift to line up a Pianist's Juries. Earliest Start stays a hard lower bound and Preferred Start is a soft objective weighted into priority 2 as above, which keeps Panel starts near their Preferred Start unless the Pianist-time savings clearly outweigh the deviation.
+
+### Search Method
+
+`DeterministicJuryOptimizer` builds complete schedules with a greedy Panel-timeline construction under fixed Panel start minutes and two selection variants (earliest feasible start, and earliest start that prefers continuing a Pianist already on the clock before opening another Pianist's day). It evaluates each variant at the Earliest Start and Preferred Start baselines, then moves one Panel start at a time among candidate starts derived from Pianist availability windows and other Panels' Pianist bookings (never before Earliest Start), keeping any lexicographic improvement for up to three passes. The run budget is a fixed count, not a clock. This is a deterministic heuristic search: the best result found is returned, and global optimality of priorities 1-3 is not proven. Every construction enforces all hard constraints, so any selected schedule is legal. Room names do not affect results.
 
 ## Phase 1 and 2 Test Artifacts
 

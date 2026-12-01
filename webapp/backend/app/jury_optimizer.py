@@ -1,6 +1,7 @@
 """Deterministic, persistence-independent Jury scheduling core."""
 
 from dataclasses import dataclass
+from collections.abc import Iterable
 from datetime import date
 from uuid import UUID
 
@@ -47,6 +48,82 @@ class _PlacementFailure:
     blocking_lesson_uuids: tuple[UUID, ...] = ()
 
 
+@dataclass(frozen=True)
+class _Context:
+    timings_by_panel: dict[UUID, JuryPanelTimingConfiguration]
+    dates_by_panel: dict[UUID, date]
+    lessons_by_panel: dict[UUID, list[FinalizedAccompanistAssignmentFact]]
+    windows_by_person_date: dict[tuple[UUID, date], list[JuryAvailabilityWindow]]
+
+
+@dataclass(frozen=True)
+class _Run:
+    schedule_entries: tuple[ScheduleEntry, ...]
+    unscheduled: tuple[UnscheduledLesson, ...]
+    diagnostics: tuple[OptimizerDiagnostic, ...]
+    conflicts: tuple[ConflictExplanation, ...]
+
+
+@dataclass(frozen=True)
+class _Candidate:
+    starts: dict[UUID, int]
+    run: _Run
+    score: tuple
+
+
+# Each minute away from a Panel's Preferred Start costs as much as 6 minutes of Pianist time.
+PREFERRED_START_PENALTY_PER_MINUTE = 6
+_VARIANTS = (0, 1)
+_MAX_SEARCH_PASSES = 3
+_MAX_SEARCH_RUNS = 160
+_MAX_CANDIDATE_STARTS = 24
+
+
+def total_pianist_minutes(lessons: Iterable[ScheduledLesson]) -> int:
+    """Total Pianist Hours in minutes: per Pianist and Jury Date, last end minus first start."""
+    spans: dict[tuple[UUID, date], tuple[int, int]] = {}
+    for lesson in lessons:
+        if lesson.pianist_person_uuid is None:
+            continue
+        key = (lesson.pianist_person_uuid, lesson.jury_date)
+        first, last = spans.get(key, (lesson.start_minute, lesson.end_minute))
+        spans[key] = (min(first, lesson.start_minute), max(last, lesson.end_minute))
+    return sum(last - first for first, last in spans.values())
+
+
+def _internal_idle_minutes(entries: Iterable[ScheduleEntry]) -> int:
+    """Per Panel, minutes between its first Jury start and last Jury end not used by a Jury or break."""
+    juries: dict[tuple[UUID, date], list[ScheduledLesson]] = {}
+    breaks: dict[tuple[UUID, date], set[tuple[int, int]]] = {}
+    for entry in entries:
+        key = (entry.panel_uuid, entry.jury_date)
+        if isinstance(entry, ScheduledLesson):
+            juries.setdefault(key, []).append(entry)
+        else:
+            breaks.setdefault(key, set()).add((entry.start_minute, entry.end_minute))
+    idle = 0
+    for key, panel_juries in juries.items():
+        first = min(item.start_minute for item in panel_juries)
+        last = max(item.end_minute for item in panel_juries)
+        busy = sum(item.end_minute - item.start_minute for item in panel_juries)
+        busy += sum(
+            max(0, min(end, last) - max(start, first))
+            for start, end in breaks.get(key, ())
+        )
+        idle += max(0, last - first - busy)
+    return idle
+
+
+def _preferred_start_distance(context: _Context, lessons: Iterable[ScheduledLesson]) -> int:
+    first_start: dict[UUID, int] = {}
+    for lesson in lessons:
+        first_start[lesson.panel_uuid] = min(first_start.get(lesson.panel_uuid, lesson.start_minute), lesson.start_minute)
+    return sum(
+        abs(start - context.timings_by_panel[panel_uuid].preferred_start_minute)
+        for panel_uuid, start in first_start.items()
+    )
+
+
 class DeterministicJuryOptimizer:
     """Schedule each Panel on a finite minute horizon with fixed Pianist bookings."""
 
@@ -70,18 +147,148 @@ class DeterministicJuryOptimizer:
             lesson_entry = entries_by_lesson[fact.source_lesson_uuid]
             lessons_by_panel[lesson_entry.panel_uuid].append(fact)
 
-        panel_states: list[_PanelState] = []
-        for panel_uuid in sorted(timings_by_panel, key=lambda item: item.hex):
-            timing = timings_by_panel[panel_uuid]
-            jury_date = dates_by_panel[panel_uuid]
-            panel_lessons = lessons_by_panel[panel_uuid]
+        for panel_lessons in lessons_by_panel.values():
             panel_lessons.sort(key=lambda fact: fact.source_lesson_uuid.hex)
+        context = _Context(
+            timings_by_panel=timings_by_panel,
+            dates_by_panel=dates_by_panel,
+            lessons_by_panel=lessons_by_panel,
+            windows_by_person_date=windows_by_person_date,
+        )
+        best = self._search(context)
+        schedule_entries = list(best.run.schedule_entries)
+        unscheduled = list(best.run.unscheduled)
+        schedule_entries.sort(key=self._event_order_key)
+        unscheduled.sort(key=lambda item: item.source_lesson_uuid.hex)
+        required_lesson_uuids = tuple(sorted(
+            (fact.source_lesson_uuid for fact in inputs.accompanist_assignments if fact.jury_required),
+            key=lambda item: item.hex,
+        ))
+        return JuryScheduleResult(
+            session_uuid=inputs.accompanist_result.session_uuid,
+            source_result_uuid=inputs.accompanist_result.result_uuid,
+            source_contract_id=inputs.accompanist_result.contract_id,
+            source_contract_version=inputs.accompanist_result.contract_version,
+            source_revision=inputs.accompanist_result.source_revision,
+            jury_input_revision=inputs.readiness.jury_input_revision,
+            required_lesson_uuids=required_lesson_uuids,
+            schedule_entries=tuple(schedule_entries),
+            unscheduled_lessons=tuple(unscheduled),
+            diagnostics=best.run.diagnostics,
+            conflict_explanations=best.run.conflicts,
+        )
+
+    def _search(self, context: "_Context") -> "_Candidate":
+        """Select the lexicographically best schedule among deterministic constructions.
+
+        Each construction places lessons greedily with fixed Panel start minutes. The search
+        tries every selection variant at the Earliest and Preferred Start baselines, then
+        moves one Panel start at a time (never before Earliest Start) while the objective
+        improves. The run budget is a fixed count, not a clock, so results are repeatable.
+        """
+        panel_order = [
+            panel_uuid for panel_uuid in sorted(context.timings_by_panel, key=lambda item: item.hex)
+            if context.lessons_by_panel[panel_uuid]
+        ]
+        runs = 0
+
+        def attempt(starts: dict[UUID, int], variant: int) -> _Candidate:
+            nonlocal runs
+            runs += 1
+            run = self._run(context, starts, variant)
+            return _Candidate(dict(starts), run, self._score(context, run))
+
+        earliest = {uuid: context.timings_by_panel[uuid].earliest_start_minute for uuid in panel_order}
+        preferred = {uuid: context.timings_by_panel[uuid].preferred_start_minute for uuid in panel_order}
+        best: _Candidate | None = None
+        for starts in (earliest, preferred):
+            for variant in _VARIANTS:
+                candidate = attempt(starts, variant)
+                if best is None or candidate.score < best.score:
+                    best = candidate
+        assert best is not None
+
+        for _ in range(_MAX_SEARCH_PASSES):
+            improved = False
+            for panel_uuid in panel_order:
+                for start in self._candidate_starts(context, panel_uuid, best):
+                    if start == best.starts[panel_uuid]:
+                        continue
+                    for variant in _VARIANTS:
+                        if runs >= _MAX_SEARCH_RUNS:
+                            return best
+                        candidate = attempt({**best.starts, panel_uuid: start}, variant)
+                        if candidate.score < best.score:
+                            best = candidate
+                            improved = True
+            if not improved:
+                break
+        return best
+
+    @staticmethod
+    def _candidate_starts(context: "_Context", panel_uuid: UUID, best: "_Candidate") -> list[int]:
+        timing = context.timings_by_panel[panel_uuid]
+        jury_date = context.dates_by_panel[panel_uuid]
+        duration = timing.jury_length_minutes
+        panel_pianists: dict[UUID, int] = {}
+        for fact in context.lessons_by_panel[panel_uuid]:
+            if fact.assigned_pianist is not None:
+                person = fact.assigned_pianist.person_uuid
+                panel_pianists[person] = panel_pianists.get(person, 0) + 1
+        starts = {timing.earliest_start_minute, timing.preferred_start_minute}
+        for person, count in panel_pianists.items():
+            for window in context.windows_by_person_date.get((person, jury_date), ()):
+                starts.add(window.start_minute)
+                starts.update(window.end_minute - step * duration for step in range(1, count + 1))
+        for entry in best.run.schedule_entries:
+            if (
+                isinstance(entry, ScheduledLesson)
+                and entry.jury_date == jury_date
+                and entry.panel_uuid != panel_uuid
+                and entry.pianist_person_uuid in panel_pianists
+            ):
+                count = panel_pianists[entry.pianist_person_uuid]
+                starts.add(entry.end_minute)
+                starts.update(entry.start_minute - step * duration for step in range(1, count + 1))
+        ordered = sorted(
+            start for start in starts
+            if timing.earliest_start_minute <= start and start + duration <= MINUTES_PER_DAY
+        )
+        if len(ordered) > _MAX_CANDIDATE_STARTS:
+            ordered = [ordered[index * len(ordered) // _MAX_CANDIDATE_STARTS] for index in range(_MAX_CANDIDATE_STARTS)]
+        return ordered
+
+    @staticmethod
+    def _score(context: "_Context", run: "_Run") -> tuple:
+        """Lexicographic objective; lower is better.
+
+        1. Negative scheduled count, 2. Pianist cost (Total Pianist Hours in minutes plus the
+        Preferred Start penalty), 3. internal Panel idle minutes, 4. a stable schedule signature
+        so equal objectives resolve identically on every run.
+        """
+        lessons = [entry for entry in run.schedule_entries if isinstance(entry, ScheduledLesson)]
+        return (
+            -len(lessons),
+            total_pianist_minutes(lessons)
+            + PREFERRED_START_PENALTY_PER_MINUTE * _preferred_start_distance(context, lessons),
+            _internal_idle_minutes(run.schedule_entries),
+            tuple(sorted(
+                (entry.jury_date.toordinal(), entry.start_minute, entry.panel_uuid.hex, entry.source_lesson_uuid.hex)
+                for entry in lessons
+            )),
+        )
+
+    def _run(self, context: "_Context", start_overrides: dict[UUID, int], variant: int) -> "_Run":
+        windows_by_person_date = context.windows_by_person_date
+        panel_states: list[_PanelState] = []
+        for panel_uuid in sorted(context.timings_by_panel, key=lambda item: item.hex):
+            timing = context.timings_by_panel[panel_uuid]
             panel_states.append(_PanelState(
                 panel_uuid=panel_uuid,
-                jury_date=jury_date,
+                jury_date=context.dates_by_panel[panel_uuid],
                 timing=timing,
-                lessons=panel_lessons,
-                cursor_minute=timing.earliest_start_minute,
+                lessons=list(context.lessons_by_panel[panel_uuid]),
+                cursor_minute=start_overrides.get(panel_uuid, timing.earliest_start_minute),
             ))
 
         schedule_entries: list[ScheduleEntry] = []
@@ -129,9 +336,17 @@ class DeterministicJuryOptimizer:
                         state.lessons.remove(fact)
                         made_progress = True
                         continue
+                    pianist_uuid = fact.assigned_pianist.person_uuid if fact.assigned_pianist else None
+                    # Variant 1 finishes a Pianist's block before opening another Pianist's day.
+                    opens_new_pianist_day = int(
+                        variant == 1
+                        and pianist_uuid is not None
+                        and (pianist_uuid, state.jury_date) not in bookings
+                    )
                     candidates.append((
                         placement.start_minute,
                         placement.end_minute,
+                        opens_new_pianist_day,
                         self._lesson_flexibility(fact, state, windows_by_person_date),
                         state.panel_uuid.hex,
                         fact.source_lesson_uuid.hex,
@@ -145,7 +360,7 @@ class DeterministicJuryOptimizer:
                     raise RuntimeError("Jury optimizer failed to advance its finite lesson cursor.")
                 continue
 
-            _, _, _, _, _, state, fact, placement = min(candidates, key=lambda item: item[:5])
+            _, _, _, _, _, _, state, fact, placement = min(candidates, key=lambda item: item[:6])
             schedule_entries.extend(placement.events_before)
             scheduled = ScheduledLesson(
                 panel_uuid=state.panel_uuid,
@@ -164,24 +379,11 @@ class DeterministicJuryOptimizer:
             state.juries_since_break = placement.juries_since_break + 1
             state.lessons.remove(fact)
 
-        schedule_entries.sort(key=self._event_order_key)
-        unscheduled.sort(key=lambda item: item.source_lesson_uuid.hex)
-        required_lesson_uuids = tuple(sorted(
-            (fact.source_lesson_uuid for fact in inputs.accompanist_assignments if fact.jury_required),
-            key=lambda item: item.hex,
-        ))
-        return JuryScheduleResult(
-            session_uuid=inputs.accompanist_result.session_uuid,
-            source_result_uuid=inputs.accompanist_result.result_uuid,
-            source_contract_id=inputs.accompanist_result.contract_id,
-            source_contract_version=inputs.accompanist_result.contract_version,
-            source_revision=inputs.accompanist_result.source_revision,
-            jury_input_revision=inputs.readiness.jury_input_revision,
-            required_lesson_uuids=required_lesson_uuids,
+        return _Run(
             schedule_entries=tuple(schedule_entries),
-            unscheduled_lessons=tuple(unscheduled),
+            unscheduled=tuple(unscheduled),
             diagnostics=tuple(diagnostics),
-            conflict_explanations=tuple(conflicts),
+            conflicts=tuple(conflicts),
         )
 
     @staticmethod

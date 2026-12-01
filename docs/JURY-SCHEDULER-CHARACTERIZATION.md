@@ -88,7 +88,7 @@ At characterization time, the typed contract was intentionally left undefined. T
 
 ## Risks and Open Decisions
 
-- Select the future optimizer objective/weighting among Preferred Start proximity, compactness, pianist conflicts, and panel delays; do not copy the current three-slot threshold as an authoritative weight.
+- Resolved: the integrated optimizer minimizes Total Pianist Hours (per Pianist and date, last assigned Jury end minus first assigned Jury start) after maximizing placed Juries, with each minute of Panel Preferred Start deviation costing 6 Pianist minutes (10 minutes equals one Pianist hour), then Panel idle time; see [JURY-OPTIMIZER-CONTRACT.md](JURY-OPTIMIZER-CONTRACT.md). The current three-slot threshold is not used as a weight.
 - Define explicit horizon bounds and user-facing handling for a panel/pianist combination with no legal slot. The current 24:00 behavior is invalid.
 - Define tie-breaking independently of workbook order and retain deterministic regression tests.
 - Decide how duplicate source identities and students in multiple lesson rows map to one Jury participant without display-name joins.

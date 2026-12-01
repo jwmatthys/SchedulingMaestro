@@ -9,8 +9,12 @@ from app.jury_optimizer_contract import (
     UnscheduledLesson,
     UnscheduledReasonCode,
 )
-from app.jury_optimizer import DeterministicJuryOptimizer
-from tests.fixtures.jury_optimizer_fixtures import make_fixture, make_stale_accompanist_fixture
+from app.jury_optimizer import DeterministicJuryOptimizer, total_pianist_minutes
+from tests.fixtures.jury_optimizer_fixtures import (
+    make_custom_fixture,
+    make_fixture,
+    make_stale_accompanist_fixture,
+)
 
 
 class JuryOptimizerDomainContractTests(unittest.TestCase):
@@ -283,6 +287,180 @@ class JuryOptimizerBehaviorContractTests(unittest.TestCase):
 
         self.assertFalse(fixture.inputs.accompanist_assignments[0].pianist_required)
         self.assertEqual(result.scheduled_lessons[0].pianist_person_uuid, fixture.pianist_uuids[0])
+
+
+class JuryOptimizerPianistHoursObjectiveTests(unittest.TestCase):
+    """Objective order: placed count, Total Pianist Hours, Panel idle, Preferred Start, stable tie-break."""
+
+    def setUp(self):
+        self.optimizer = DeterministicJuryOptimizer()
+
+    def _delayed_start_fixture(self, panel_a_preferred=630):
+        # Q is only available 11:00-12:00, so Panel A cannot finish before 11:30; P also has a Panel B jury at 11:00.
+        return make_custom_fixture(
+            "delayed-start",
+            panels=[
+                {"earliest": 540, "preferred": panel_a_preferred, "length": 30},
+                {"earliest": 660, "preferred": 660, "length": 30},
+            ],
+            lessons=[(0, 0), (0, 1), (1, 0)],
+            availability={0: [(540, 1020)], 1: [(660, 720)]},
+        )
+
+    def _assert_one_disposition(self, fixture, result):
+        outcomes = [entry.source_lesson_uuid for entry in result.scheduled_lessons]
+        outcomes.extend(entry.source_lesson_uuid for entry in result.unscheduled_lessons)
+        self.assertCountEqual(outcomes, fixture.lesson_uuids)
+
+    def test_total_pianist_minutes_is_first_start_to_last_end_per_pianist_and_date(self):
+        fixture = make_custom_fixture(
+            "hours-definition",
+            panels=[{"earliest": 540, "length": 10}],
+            lessons=[(0, 0), (0, 0), (0, 1)],
+            availability={0: [(540, 1020)], 1: [(540, 1020)]},
+        )
+        lessons = [
+            ScheduledLesson(
+                panel_uuid=fixture.panel_uuids[0], jury_date=fixture.inputs.panel_dates[0].jury_date,
+                start_minute=start, end_minute=start + 10, source_lesson_uuid=fixture.lesson_uuids[0],
+                student_person_uuid=fixture.lesson_uuids[0], pianist_person_uuid=fixture.pianist_uuids[pianist],
+            )
+            for start, pianist in ((540, 0), (720, 0), (540, 1))
+        ]
+        self.assertEqual(total_pianist_minutes(lessons), 190 + 10)
+
+    def test_compact_pianist_blocks_beat_interleaved_order(self):
+        fixture = make_custom_fixture(
+            "compact-blocks",
+            panels=[{"earliest": 540, "length": 10}],
+            lessons=[(0, 0), (0, 1), (0, 0), (0, 1)],
+            availability={0: [(540, 1020)], 1: [(540, 1020)]},
+        )
+        result = self.optimizer.optimize(fixture.inputs)
+
+        self.assertEqual(len(result.scheduled_lessons), 4)
+        self.assertEqual(total_pianist_minutes(result.scheduled_lessons), 40)
+        self._assert_one_disposition(fixture, result)
+
+    def test_scattered_pianist_span_loses_to_compact_span_across_panels(self):
+        fixture = self._delayed_start_fixture()
+        result = self.optimizer.optimize(fixture.inputs)
+
+        self.assertEqual(len(result.scheduled_lessons), 3)
+        pianist_zero = sorted(
+            entry.start_minute for entry in result.scheduled_lessons if entry.pianist_person_uuid == fixture.pianist_uuids[0]
+        )
+        self.assertEqual(pianist_zero, [630, 660])
+        self.assertEqual(total_pianist_minutes(result.scheduled_lessons), 60 + 30)
+        self._assert_one_disposition(fixture, result)
+
+    def test_panel_start_is_delayed_for_pianist_hours_but_never_before_earliest_start(self):
+        fixture = self._delayed_start_fixture()
+        result = self.optimizer.optimize(fixture.inputs)
+        earliest = {item.panel_uuid: item.earliest_start_minute for item in fixture.inputs.panel_timings}
+
+        self.assertTrue(all(entry.start_minute >= earliest[entry.panel_uuid] for entry in result.scheduled_lessons))
+        panel_a = [entry for entry in result.scheduled_lessons if entry.panel_uuid == fixture.panel_uuids[0]]
+        self.assertEqual(min(entry.start_minute for entry in panel_a), 630)
+
+    def _shared_pianist_panels(self, shared_pianists):
+        # Panel A (Preferred 9:00) and Panel B (11:00) share pianists, so delaying A shortens each shared span.
+        lessons = [(0, index) for index in range(shared_pianists)] + [(1, index) for index in range(shared_pianists)]
+        return make_custom_fixture(
+            f"shared-{shared_pianists}",
+            panels=[
+                {"earliest": 540, "preferred": 540, "length": 10},
+                {"earliest": 660, "preferred": 660, "length": 10},
+            ],
+            lessons=lessons,
+            availability={index: [(480, 1020)] for index in range(shared_pianists)},
+        )
+
+    def test_large_pianist_savings_justify_moving_a_panel_from_its_preferred_start(self):
+        fixture = self._shared_pianist_panels(7)
+        result = self.optimizer.optimize(fixture.inputs)
+        panel_a = [entry for entry in result.scheduled_lessons if entry.panel_uuid == fixture.panel_uuids[0]]
+
+        self.assertGreater(min(entry.start_minute for entry in panel_a), 540)
+        self.assertLess(total_pianist_minutes(result.scheduled_lessons), 7 * 130)
+
+    def test_preferred_start_deviation_costs_six_minutes_per_minute_of_pianist_time(self):
+        # Each deviation minute costs 6 Pianist minutes, so five shared pianists do not justify moving Panel A.
+        fixture = self._shared_pianist_panels(5)
+        result = self.optimizer.optimize(fixture.inputs)
+        panel_a = [entry for entry in result.scheduled_lessons if entry.panel_uuid == fixture.panel_uuids[0]]
+
+        self.assertEqual(min(entry.start_minute for entry in panel_a), 540)
+
+    def test_preferred_start_breaks_ties_when_pianist_hours_are_equal(self):
+        fixture = make_custom_fixture(
+            "preferred-tie",
+            panels=[{"earliest": 540, "preferred": 600, "length": 30}],
+            lessons=[(0, None), (0, None)],
+            availability={},
+        )
+        result = self.optimizer.optimize(fixture.inputs)
+
+        self.assertEqual(min(entry.start_minute for entry in result.scheduled_lessons), 600)
+
+    def test_maximum_placement_count_outranks_lower_pianist_hours(self):
+        fixture = make_custom_fixture(
+            "count-first",
+            panels=[{"earliest": 540, "length": 30}],
+            lessons=[(0, 0), (0, 0)],
+            availability={0: [(540, 600)]},
+        )
+        result = self.optimizer.optimize(fixture.inputs)
+
+        self.assertEqual(len(result.scheduled_lessons), 2)
+        self.assertEqual(total_pianist_minutes(result.scheduled_lessons), 60)
+
+    def test_hard_constraints_dominate_the_objective(self):
+        fixture = make_custom_fixture(
+            "hard-constraints",
+            panels=[
+                {"earliest": 540, "preferred": 540, "length": 30, "meal": (600, 630), "periodic": (2, 10)},
+                {"earliest": 540, "preferred": 540, "length": 30},
+            ],
+            lessons=[(0, 0), (0, 0), (0, 0), (1, 0), (1, 1)],
+            availability={0: [(540, 780)], 1: [(570, 630)]},
+        )
+        result = self.optimizer.optimize(fixture.inputs)
+
+        self.assertFalse(_has_shared_pianist_overlap(result.scheduled_lessons))
+        self.assertFalse(_outside_availability(result.scheduled_lessons, fixture.inputs.pianist_availability_windows))
+        for jury in result.scheduled_lessons:
+            for entry in result.meal_break_entries + result.periodic_break_entries:
+                if entry.panel_uuid == jury.panel_uuid:
+                    self.assertFalse(_overlaps(jury.start_minute, jury.end_minute, entry.start_minute, entry.end_minute))
+        self.assertEqual([(e.start_minute, e.end_minute) for e in result.meal_break_entries], [(600, 630)])
+        self._assert_one_disposition(fixture, result)
+
+    def test_results_are_deterministic_and_independent_of_input_order(self):
+        for fixture in (self._delayed_start_fixture(), make_fixture("multiple-panels")):
+            reordered = replace(
+                fixture.inputs,
+                accompanist_assignments=tuple(reversed(fixture.inputs.accompanist_assignments)),
+                jury_lesson_entries=tuple(reversed(fixture.inputs.jury_lesson_entries)),
+                panel_dates=tuple(reversed(fixture.inputs.panel_dates)),
+                panel_timings=tuple(reversed(fixture.inputs.panel_timings)),
+                pianist_availability_windows=tuple(reversed(fixture.inputs.pianist_availability_windows)),
+            )
+            first = self.optimizer.optimize(fixture.inputs)
+            self.assertEqual(first, self.optimizer.optimize(fixture.inputs))
+            self.assertEqual(first, self.optimizer.optimize(reordered))
+
+    def test_unscheduled_lessons_keep_exactly_one_disposition(self):
+        fixture = make_custom_fixture(
+            "unscheduled",
+            panels=[{"earliest": 540, "length": 30}, {"earliest": 540, "length": 30}],
+            lessons=[(0, 0), (1, 0), (1, None)],
+            availability={0: [(540, 570)]},
+        )
+        result = self.optimizer.optimize(fixture.inputs)
+
+        self.assertEqual(len(result.unscheduled_lessons), 1)
+        self._assert_one_disposition(fixture, result)
 
 
 def _has_shared_pianist_overlap(entries):

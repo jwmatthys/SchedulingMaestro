@@ -187,3 +187,62 @@ def make_fixture(scenario: str = "single-panel") -> JuryOptimizerFixture:
 
 def make_stale_accompanist_fixture() -> JuryOptimizerFixture:
     return make_fixture("stale-accompanist-result")
+
+def make_custom_fixture(
+    name: str,
+    panels: list[dict],
+    lessons: list[tuple[int, int | None]],
+    availability: dict[int, list[tuple[int, int]]],
+) -> JuryOptimizerFixture:
+    """Build a synthetic input from Panel specs, (panel index, pianist index) lessons, and pianist windows.
+
+    Panel spec keys: earliest, preferred, length, optional meal=(start, end), periodic=(every, length).
+    """
+    base = make_fixture("single-panel").inputs
+    panel_uuids = tuple(fixture_uuid(f"{name}:panel:{index}") for index in range(len(panels)))
+    pianist_uuids = tuple(fixture_uuid(f"{name}:pianist:{index}") for index in range(len(availability)))
+    timings = tuple(
+        JuryPanelTimingConfiguration(
+            panel_uuid=panel_uuids[index],
+            earliest_start_minute=spec["earliest"],
+            preferred_start_minute=spec.get("preferred", spec["earliest"]),
+            jury_length_minutes=spec["length"],
+            meal_break=MealBreakConfiguration(*spec["meal"]) if "meal" in spec else None,
+            periodic_break=PeriodicBreakConfiguration(*spec["periodic"]) if "periodic" in spec else None,
+        )
+        for index, spec in enumerate(panels)
+    )
+    lesson_uuids = tuple(fixture_uuid(f"{name}:lesson:{index}") for index in range(len(lessons)))
+    facts, entries = [], []
+    for index, (panel_index, pianist_index) in enumerate(lessons):
+        student_uuid = fixture_uuid(f"{name}:student:{index}")
+        pianist = (
+            FinalizedPianistFact(pianist_uuids[pianist_index], f"Synthetic Pianist {pianist_index}")
+            if pianist_index is not None else None
+        )
+        facts.append(FinalizedAccompanistAssignmentFact(
+            source_lesson_uuid=lesson_uuids[index],
+            student_person_uuid=student_uuid,
+            student_display_name=f"Synthetic Student {index}",
+            instrument="Voice",
+            teacher="Synthetic Teacher",
+            pianist_required=pianist is not None,
+            jury_required=True,
+            assigned_pianist=pianist,
+        ))
+        entries.append(JuryLessonEntry(lesson_uuids[index], student_uuid, panel_uuids[panel_index]))
+    windows = tuple(
+        JuryAvailabilityWindow(pianist_uuids[pianist_index], FIXTURE_DATE, start, end)
+        for pianist_index, spans in availability.items()
+        for start, end in spans
+    )
+    inputs = JuryOptimizerInput(
+        accompanist_result=base.accompanist_result,
+        readiness=base.readiness,
+        accompanist_assignments=tuple(facts),
+        jury_lesson_entries=tuple(entries),
+        panel_dates=tuple(JuryPanelDate(panel_uuid, FIXTURE_DATE) for panel_uuid in panel_uuids),
+        panel_timings=timings,
+        pianist_availability_windows=windows,
+    )
+    return JuryOptimizerFixture(inputs, lesson_uuids, panel_uuids, pianist_uuids)
