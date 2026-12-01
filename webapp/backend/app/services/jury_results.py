@@ -148,6 +148,7 @@ def _optimizer_input(db: Session, result, readiness_report: JuryReadinessOut) ->
             earliest_start_minute=panel.earliest_start_minute,
             preferred_start_minute=panel.preferred_start_minute,
             jury_length_minutes=panel.jury_length_minutes,
+            room=panel.room,
             meal_break=(
                 MealBreakConfiguration(panel.meal_start_minute, panel.meal_end_minute)
                 if panel.meal_break else None

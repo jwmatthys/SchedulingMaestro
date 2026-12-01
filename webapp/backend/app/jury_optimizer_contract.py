@@ -137,6 +137,7 @@ class JuryPanelTimingConfiguration:
     jury_length_minutes: int
     meal_break: MealBreakConfiguration | None = None
     periodic_break: PeriodicBreakConfiguration | None = None
+    room: str = ""
 
     def __post_init__(self) -> None:
         if not 0 <= self.earliest_start_minute < MINUTES_PER_DAY:

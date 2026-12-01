@@ -1,5 +1,9 @@
 # Building
 
+**AI assistant workflow:** The maintainer handles desktop application builds and
+bundling personally. Do not build the desktop application or run bundling
+commands; use targeted tests and checks instead.
+
 ## Prerequisites
 
 - Node.js and npm.

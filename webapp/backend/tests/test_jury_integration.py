@@ -26,6 +26,7 @@ from app.services.jury import (
     update_lesson_jury_required,
     update_panel,
 )
+from app.services.jury_results import _optimizer_input
 from app.services.module_lifecycle import (
     bump_accompanist_revision,
     ensure_pianist_identity,
@@ -319,6 +320,7 @@ class JuryIntegrationTests(unittest.TestCase):
             db.commit()
             ready = readiness(db)
             self.assertTrue(ready.ready, ready.issues)
+            self.assertEqual(_optimizer_input(db, result, ready).panel_timings[0].room, "Room A")
 
             # A roster refresh to the same result must retain Jury-owned choices.
             refreshed_entries = sync_roster_from_current_result(db)
@@ -622,6 +624,17 @@ class JuryIntegrationTests(unittest.TestCase):
             history = jury_router.get_schedule_history(db)
             self.assertEqual(len(history), 1)
             self.assertEqual(jury_router.get_schedule_result(UUID(str(result_uuid)), db).result_uuid, result_uuid)
+            self.assertFalse(generated.stale)
+            update_panel(db, str(panel.panel_uuid), JuryPanelFields(
+                panel_name=panel.panel_name,
+                room="New Room",
+                jury_date=panel.jury_date,
+                earliest_start_minute=panel.earliest_start_minute,
+                preferred_start_minute=panel.preferred_start_minute,
+                jury_length_minutes=panel.jury_length_minutes,
+            ))
+            db.commit()
+            self.assertTrue(jury_router.get_current_schedule(db).stale)
 
 if __name__ == "__main__":
     unittest.main()

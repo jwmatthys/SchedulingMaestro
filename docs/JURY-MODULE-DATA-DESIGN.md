@@ -78,7 +78,7 @@ Persist `jury_panels` with UUID primary key and session UUID, plus:
 - `meal_break` Boolean;
 - nullable `meal_start_minute` and `meal_end_minute`, required only when meal break is enabled.
 
-No latest start, panel end time, or room-occupancy constraint is stored. Room is descriptive only: panels sharing a room do not create warnings or constraints. Panel UUID, not name or room, is the stable reference.
+No latest start, panel end time, or room-occupancy constraint is stored. Panels sharing a room do not create warnings or constraints. Room also informs the optimizer's soft Pianist room-change preference; see [Jury Optimizer Contract](JURY-OPTIMIZER-CONTRACT.md). Panel UUID, not name or room, is the stable reference.
 
 Validation: name must be nonblank; times must be integer minutes within the Jury day; earliest start must be before day end; preferred start must be within the day and not earlier than earliest start; jury length must be positive and fit at least one interval within the day. If breaks are enabled, `break_every_x_juries` must be a positive integer and break length must be positive. Enabling Break Needed initializes Break Length to the current Jury Length; after initialization it is an independent stored/editable value. Changing Jury Length later must not change the stored Break Length. If no break is needed, periodic-break parameters are null/ignored, not accidentally applied. If meal break is enabled, both endpoints are required and `0 <= start < end <= 1440`; otherwise both are null/ignored. The meal interval resets the periodic-break counter. An explicit 60-minute jury length is valid data and must not depend on legacy arithmetic such as `(60 - 10) // duration`.
 

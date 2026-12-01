@@ -1,6 +1,6 @@
 """Deterministic, persistence-independent Jury scheduling core."""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from collections.abc import Iterable
 from datetime import date
 from uuid import UUID
@@ -77,6 +77,7 @@ _VARIANTS = (0, 1)
 _MAX_SEARCH_PASSES = 3
 _MAX_SEARCH_RUNS = 160
 _MAX_CANDIDATE_STARTS = 24
+_MAX_REARRANGEMENT_CANDIDATES = 4000
 
 
 def total_pianist_minutes(lessons: Iterable[ScheduledLesson]) -> int:
@@ -124,6 +125,28 @@ def _preferred_start_distance(context: _Context, lessons: Iterable[ScheduledLess
     )
 
 
+def _room_change_pairs(
+    context: _Context, lessons: Iterable[ScheduledLesson],
+) -> list[tuple[ScheduledLesson, ScheduledLesson]]:
+    bookings: dict[tuple[UUID, date], list[ScheduledLesson]] = {}
+    for lesson in lessons:
+        if lesson.pianist_person_uuid is not None:
+            bookings.setdefault((lesson.pianist_person_uuid, lesson.jury_date), []).append(lesson)
+    changes = []
+    for entries in bookings.values():
+        entries.sort(key=lambda entry: (entry.start_minute, entry.end_minute, entry.source_lesson_uuid.hex))
+        for first, second in zip(entries, entries[1:]):
+            first_room = " ".join(context.timings_by_panel[first.panel_uuid].room.split()).casefold()
+            second_room = " ".join(context.timings_by_panel[second.panel_uuid].room.split()).casefold()
+            if first_room and second_room and first_room != second_room:
+                changes.append((first, second))
+    return changes
+
+
+def _room_changes(context: _Context, lessons: Iterable[ScheduledLesson]) -> int:
+    return len(_room_change_pairs(context, lessons))
+
+
 class DeterministicJuryOptimizer:
     """Schedule each Panel on a finite minute horizon with fixed Pianist bookings."""
 
@@ -155,7 +178,7 @@ class DeterministicJuryOptimizer:
             lessons_by_panel=lessons_by_panel,
             windows_by_person_date=windows_by_person_date,
         )
-        best = self._search(context)
+        best = self._improve_room_changes(context, self._search(context))
         schedule_entries = list(best.run.schedule_entries)
         unscheduled = list(best.run.unscheduled)
         schedule_entries.sort(key=self._event_order_key)
@@ -263,8 +286,8 @@ class DeterministicJuryOptimizer:
         """Lexicographic objective; lower is better.
 
         1. Negative scheduled count, 2. Pianist cost (Total Pianist Hours in minutes plus the
-        Preferred Start penalty), 3. internal Panel idle minutes, 4. a stable schedule signature
-        so equal objectives resolve identically on every run.
+        Preferred Start penalty), 3. internal Panel idle minutes, 4. room changes,
+        5. a stable schedule signature so equal objectives resolve identically on every run.
         """
         lessons = [entry for entry in run.schedule_entries if isinstance(entry, ScheduledLesson)]
         return (
@@ -272,11 +295,179 @@ class DeterministicJuryOptimizer:
             total_pianist_minutes(lessons)
             + PREFERRED_START_PENALTY_PER_MINUTE * _preferred_start_distance(context, lessons),
             _internal_idle_minutes(run.schedule_entries),
+            _room_changes(context, lessons),
             tuple(sorted(
                 (entry.jury_date.toordinal(), entry.start_minute, entry.panel_uuid.hex, entry.source_lesson_uuid.hex)
                 for entry in lessons
             )),
         )
+
+    def _improve_room_changes(self, context: "_Context", best: "_Candidate") -> "_Candidate":
+        """Try bounded Panel-local moves and swaps, with one cross-Panel conflict repair."""
+        attempts = 0
+        while attempts < _MAX_REARRANGEMENT_CANDIDATES:
+            entries = tuple(best.run.schedule_entries)
+            changes = _room_change_pairs(
+                context, (entry for entry in entries if isinstance(entry, ScheduledLesson))
+            )
+            if not changes:
+                return best
+            affected = {entry.source_lesson_uuid for pair in changes for entry in pair}
+            lessons = sorted(
+                (entry for entry in entries if isinstance(entry, ScheduledLesson)),
+                key=lambda entry: (
+                    entry.source_lesson_uuid not in affected,
+                    entry.panel_uuid.hex,
+                    entry.start_minute,
+                    entry.source_lesson_uuid.hex,
+                ),
+            )
+            improved = False
+            swaps_tried: set[tuple[UUID, UUID]] = set()
+            for first in lessons:
+                moves = [(first, start) for start in self._move_starts(first, entries)]
+                for second in lessons:
+                    pair = tuple(sorted((first.source_lesson_uuid, second.source_lesson_uuid)))
+                    if (
+                        first is not second
+                        and second.panel_uuid == first.panel_uuid
+                        and second.jury_date == first.jury_date
+                        and pair not in swaps_tried
+                    ):
+                        swaps_tried.add(pair)
+                        moves.append((second, first.start_minute))
+                for target, start in moves:
+                    if attempts >= _MAX_REARRANGEMENT_CANDIDATES:
+                        return best
+                    attempts += 1
+                    if target is first:
+                        candidate = self._move_lesson(context, entries, first, start)
+                    else:
+                        candidate = self._swap_lessons(context, entries, first, target)
+                    if candidate is None:
+                        continue
+                    conflict = self._booking_conflict(candidate)
+                    if conflict is None:
+                        improved_candidate = self._better_rearrangement(context, best, candidate)
+                        if improved_candidate is not None:
+                            best = improved_candidate
+                            improved = True
+                    else:
+                        for lesson in conflict:
+                            for repair_start in self._move_starts(lesson, candidate):
+                                if attempts >= _MAX_REARRANGEMENT_CANDIDATES:
+                                    return best
+                                attempts += 1
+                                repair = self._move_lesson(context, candidate, lesson, repair_start)
+                                if repair is not None and self._booking_conflict(repair) is None:
+                                    improved_candidate = self._better_rearrangement(context, best, repair)
+                                    if improved_candidate is not None:
+                                        best = improved_candidate
+                                        improved = True
+                                        break
+                            if improved:
+                                break
+                    if improved:
+                        break
+                if improved:
+                    break
+            if not improved:
+                break
+        return best
+
+    def _better_rearrangement(
+        self, context: "_Context", best: "_Candidate", schedule: tuple[ScheduleEntry, ...],
+    ) -> "_Candidate | None":
+        run = replace(best.run, schedule_entries=schedule)
+        score = self._score(context, run)
+        return _Candidate(best.starts, run, score) if score[:4] < best.score[:4] else None
+
+    @staticmethod
+    def _move_starts(lesson: ScheduledLesson, entries: tuple[ScheduleEntry, ...]) -> list[int]:
+        panel_entries = [
+            entry for entry in entries
+            if entry.panel_uuid == lesson.panel_uuid and entry.jury_date == lesson.jury_date
+        ]
+        panel_lessons = [entry for entry in panel_entries if isinstance(entry, ScheduledLesson)]
+        first = min(entry.start_minute for entry in panel_lessons)
+        last = max(entry.end_minute for entry in panel_lessons)
+        duration = lesson.end_minute - lesson.start_minute
+        starts = {
+            candidate
+            for entry in panel_entries
+            for candidate in (entry.start_minute, entry.end_minute, entry.start_minute - duration, entry.end_minute - duration)
+            if first <= candidate and candidate + duration <= last and candidate != lesson.start_minute
+        }
+        return sorted(starts)
+
+    @staticmethod
+    def _placement_is_legal(
+        context: "_Context", entries: tuple[ScheduleEntry, ...], lesson: ScheduledLesson, start: int,
+    ) -> bool:
+        duration = lesson.end_minute - lesson.start_minute
+        end = start + duration
+        timing = context.timings_by_panel[lesson.panel_uuid]
+        if start < timing.earliest_start_minute or end > MINUTES_PER_DAY:
+            return False
+        if timing.meal_break and start < timing.meal_break.end_minute and timing.meal_break.start_minute < end:
+            return False
+        if lesson.pianist_person_uuid is not None and not any(
+            window.start_minute <= start and end <= window.end_minute
+            for window in context.windows_by_person_date.get((lesson.pianist_person_uuid, lesson.jury_date), ())
+        ):
+            return False
+        panel_entries = [
+            entry for entry in entries
+            if entry.panel_uuid == lesson.panel_uuid and entry.jury_date == lesson.jury_date
+        ]
+        breaks = [entry for entry in panel_entries if not isinstance(entry, ScheduledLesson)]
+        # Keep each Jury on the same side of each break, preserving periodic break counts.
+        if any((entry.end_minute <= lesson.start_minute) != (entry.end_minute <= start) for entry in breaks):
+            return False
+        return not any(
+            start < entry.end_minute and entry.start_minute < end for entry in panel_entries
+        )
+
+    def _move_lesson(
+        self, context: "_Context", entries: tuple[ScheduleEntry, ...], lesson: ScheduledLesson, start: int,
+    ) -> tuple[ScheduleEntry, ...] | None:
+        remaining = tuple(entry for entry in entries if entry is not lesson)
+        if not self._placement_is_legal(context, remaining, lesson, start):
+            return None
+        return (*remaining, replace(lesson, start_minute=start, end_minute=start + lesson.end_minute - lesson.start_minute))
+
+    def _swap_lessons(
+        self, context: "_Context", entries: tuple[ScheduleEntry, ...], first: ScheduledLesson, second: ScheduledLesson,
+    ) -> tuple[ScheduleEntry, ...] | None:
+        remaining = tuple(entry for entry in entries if entry is not first and entry is not second)
+        if not (
+            self._placement_is_legal(context, remaining, first, second.start_minute)
+            and self._placement_is_legal(context, remaining, second, first.start_minute)
+        ):
+            return None
+        return (
+            *remaining,
+            replace(first, start_minute=second.start_minute, end_minute=second.end_minute),
+            replace(second, start_minute=first.start_minute, end_minute=first.end_minute),
+        )
+
+    @staticmethod
+    def _booking_conflict(entries: tuple[ScheduleEntry, ...]) -> tuple[ScheduledLesson, ScheduledLesson] | None:
+        lessons = sorted(
+            (entry for entry in entries if isinstance(entry, ScheduledLesson)),
+            key=lambda entry: (entry.jury_date, entry.start_minute, entry.source_lesson_uuid.hex),
+        )
+        for index, first in enumerate(lessons):
+            for second in lessons[index + 1:]:
+                if second.jury_date != first.jury_date or second.start_minute >= first.end_minute:
+                    break
+                if (
+                    first.student_person_uuid == second.student_person_uuid
+                    or first.pianist_person_uuid is not None
+                    and first.pianist_person_uuid == second.pianist_person_uuid
+                ):
+                    return first, second
+        return None
 
     def _run(self, context: "_Context", start_overrides: dict[UUID, int], variant: int) -> "_Run":
         windows_by_person_date = context.windows_by_person_date

@@ -59,7 +59,7 @@ The pianist availability loader treats only the exact string `Available` as avai
 - A required pianist with no finalized assignment is a blocking readiness issue, not a student with no pianist requirement.
 - Ambiguous Start Time becomes hard Earliest Start plus soft Preferred Start. The current delay heuristic informs objectives but does not define the final weight.
 - Fixed hourly-break cycle and fixed noon lunch are replaced with optional every-X-juries breaks, configurable length (default Jury Length), and a configurable hard Meal Break interval. Meal Break resets the periodic count.
-- Room/Location becomes descriptive only: shared room names do not serialize or warn.
+- Room/Location does not serialize Panels or warn when rooms are shared. The integrated optimizer also uses room names for the soft Pianist room-change preference described in [JURY-OPTIMIZER-CONTRACT.md](JURY-OPTIMIZER-CONTRACT.md).
 - Availability is explicitly complete, binary Available/Unavailable, and closed-world within the Jury day. Tentative is not exposed.
 - No scheduling past the supported Jury day to hide an unschedulable assigned pianist.
 

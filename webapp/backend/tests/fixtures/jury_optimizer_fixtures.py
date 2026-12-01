@@ -196,7 +196,7 @@ def make_custom_fixture(
 ) -> JuryOptimizerFixture:
     """Build a synthetic input from Panel specs, (panel index, pianist index) lessons, and pianist windows.
 
-    Panel spec keys: earliest, preferred, length, optional meal=(start, end), periodic=(every, length).
+    Panel spec keys: earliest, preferred, length, room, optional meal=(start, end), periodic=(every, length).
     """
     base = make_fixture("single-panel").inputs
     panel_uuids = tuple(fixture_uuid(f"{name}:panel:{index}") for index in range(len(panels)))
@@ -207,6 +207,7 @@ def make_custom_fixture(
             earliest_start_minute=spec["earliest"],
             preferred_start_minute=spec.get("preferred", spec["earliest"]),
             jury_length_minutes=spec["length"],
+            room=spec.get("room", ""),
             meal_break=MealBreakConfiguration(*spec["meal"]) if "meal" in spec else None,
             periodic_break=PeriodicBreakConfiguration(*spec["periodic"]) if "periodic" in spec else None,
         )

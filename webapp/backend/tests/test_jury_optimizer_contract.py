@@ -1,15 +1,25 @@
 from dataclasses import replace
+from datetime import timedelta
 import unittest
 
 from app.jury_optimizer_contract import (
     BreakEntry,
     JuryScheduleResult,
     MealBreakEntry,
+    PeriodicBreakConfiguration,
     ScheduledLesson,
     UnscheduledLesson,
     UnscheduledReasonCode,
 )
-from app.jury_optimizer import DeterministicJuryOptimizer, total_pianist_minutes
+from app.jury_optimizer import (
+    DeterministicJuryOptimizer,
+    _Candidate,
+    _Context,
+    _Run,
+    _internal_idle_minutes,
+    _room_changes,
+    total_pianist_minutes,
+)
 from tests.fixtures.jury_optimizer_fixtures import (
     make_custom_fixture,
     make_fixture,
@@ -290,7 +300,7 @@ class JuryOptimizerBehaviorContractTests(unittest.TestCase):
 
 
 class JuryOptimizerPianistHoursObjectiveTests(unittest.TestCase):
-    """Objective order: placed count, Total Pianist Hours, Panel idle, Preferred Start, stable tie-break."""
+    """Objective order: placed count, Pianist cost, Panel idle, room changes, stable tie-break."""
 
     def setUp(self):
         self.optimizer = DeterministicJuryOptimizer()
@@ -461,6 +471,230 @@ class JuryOptimizerPianistHoursObjectiveTests(unittest.TestCase):
 
         self.assertEqual(len(result.unscheduled_lessons), 1)
         self._assert_one_disposition(fixture, result)
+
+
+class JuryOptimizerRoomChangeTests(unittest.TestCase):
+    def setUp(self):
+        self.optimizer = DeterministicJuryOptimizer()
+        self.fixture = make_custom_fixture(
+            "room-demo",
+            panels=[
+                {"earliest": 600, "length": 12, "room": "Hall"},
+                {"earliest": 600, "length": 12, "room": "G04"},
+            ],
+            lessons=[(0, 0), (0, 0), (0, 1), (0, 0), (1, None), (1, None), (1, 0), (1, 0)],
+            availability={0: [(600, 660)], 1: [(600, 660)]},
+        )
+
+    def _changes(self, entries, inputs):
+        context = _Context(
+            timings_by_panel={timing.panel_uuid: timing for timing in inputs.panel_timings},
+            dates_by_panel={},
+            lessons_by_panel={},
+            windows_by_person_date={},
+        )
+        return _room_changes(context, entries)
+
+    def test_rearrangement_reduces_changes_without_worsening_existing_objectives(self):
+        inputs = self.fixture.inputs
+        no_rooms = replace(inputs, panel_timings=tuple(replace(timing, room="") for timing in inputs.panel_timings))
+        original = self.optimizer.optimize(no_rooms)
+        improved = self.optimizer.optimize(inputs)
+
+        self.assertEqual(self._changes(original.scheduled_lessons, inputs), 3)
+        self.assertEqual(self._changes(improved.scheduled_lessons, inputs), 1)
+        self.assertEqual(len(original.scheduled_lessons), len(improved.scheduled_lessons))
+        self.assertEqual(total_pianist_minutes(original.scheduled_lessons), total_pianist_minutes(improved.scheduled_lessons))
+        self.assertEqual(_internal_idle_minutes(original.schedule_entries), _internal_idle_minutes(improved.schedule_entries))
+        for panel_uuid in self.fixture.panel_uuids:
+            self.assertEqual(
+                min(entry.start_minute for entry in original.scheduled_lessons if entry.panel_uuid == panel_uuid),
+                min(entry.start_minute for entry in improved.scheduled_lessons if entry.panel_uuid == panel_uuid),
+            )
+        self.assertFalse(_has_shared_pianist_overlap(improved.scheduled_lessons))
+        self.assertFalse(_outside_availability(improved.scheduled_lessons, inputs.pianist_availability_windows))
+        reordered = replace(
+            inputs,
+            accompanist_assignments=tuple(reversed(inputs.accompanist_assignments)),
+            jury_lesson_entries=tuple(reversed(inputs.jury_lesson_entries)),
+            panel_timings=tuple(reversed(inputs.panel_timings)),
+        )
+        self.assertEqual(improved, self.optimizer.optimize(reordered))
+
+    def test_unavailable_swap_is_not_used(self):
+        inputs = self.fixture.inputs
+        windows = tuple(
+            replace(window, end_minute=636) if window.pianist_person_uuid == self.fixture.pianist_uuids[1] else window
+            for window in inputs.pianist_availability_windows
+        )
+        inputs = replace(inputs, pianist_availability_windows=windows)
+        result = self.optimizer.optimize(inputs)
+        self.assertFalse(_outside_availability(result.scheduled_lessons, windows))
+        self.assertFalse(_has_shared_pianist_overlap(result.scheduled_lessons))
+
+    def test_room_changes_do_not_outrank_pianist_cost(self):
+        inputs = self.fixture.inputs
+        extended_windows = tuple(
+            replace(window, end_minute=672) if window.pianist_person_uuid == self.fixture.pianist_uuids[0] else window
+            for window in inputs.pianist_availability_windows
+        )
+        no_rooms = replace(inputs, panel_timings=tuple(replace(timing, room="") for timing in inputs.panel_timings))
+        original = self.optimizer.optimize(no_rooms)
+        improved = self.optimizer.optimize(inputs)
+        last = max(
+            (entry for entry in improved.scheduled_lessons if entry.pianist_person_uuid == self.fixture.pianist_uuids[0]),
+            key=lambda entry: entry.start_minute,
+        )
+        delayed = tuple(
+            replace(entry, start_minute=entry.start_minute + 12, end_minute=entry.end_minute + 12)
+            if entry is last else entry
+            for entry in improved.schedule_entries
+        )
+        context = _Context(
+            timings_by_panel={timing.panel_uuid: timing for timing in inputs.panel_timings},
+            dates_by_panel={},
+            lessons_by_panel={},
+            windows_by_person_date={},
+        )
+        original_score = self.optimizer._score(context, _Run(original.schedule_entries, (), (), ()))
+        delayed_score = self.optimizer._score(context, _Run(delayed, (), (), ()))
+        self.assertFalse(_outside_availability(delayed, extended_windows))
+        self.assertLess(delayed_score[3], original_score[3])
+        self.assertGreater(delayed_score[1], original_score[1])
+        self.assertLess(original_score, delayed_score)
+
+    def test_same_or_unknown_rooms_do_not_create_room_changes(self):
+        inputs = self.fixture.inputs
+        same_room = replace(inputs, panel_timings=tuple(
+            replace(timing, room=room) for timing, room in zip(inputs.panel_timings, ("  HALL ", "hall"))
+        ))
+        blank_room = replace(inputs, panel_timings=tuple(replace(timing, room="") for timing in inputs.panel_timings))
+        same_result = self.optimizer.optimize(same_room)
+        self.assertEqual(self._changes(same_result.scheduled_lessons, same_room), 0)
+        self.assertEqual(same_result, self.optimizer.optimize(blank_room))
+        unknown = replace(inputs, panel_timings=(
+            inputs.panel_timings[0], replace(inputs.panel_timings[1], room=" "),
+        ))
+        self.assertEqual(self._changes(same_result.scheduled_lessons, unknown), 0)
+
+    def test_unknown_room_breaks_comparison_and_dates_are_independent(self):
+        fixture = make_custom_fixture(
+            "unknown-rooms",
+            panels=[
+                {"earliest": 600, "length": 10, "room": "Hall"},
+                {"earliest": 600, "length": 10, "room": ""},
+                {"earliest": 600, "length": 10, "room": "G04"},
+            ],
+            lessons=[(0, 0), (1, 0), (2, 0)],
+            availability={0: [(600, 660)]},
+        )
+        entries = tuple(
+            ScheduledLesson(
+                panel_uuid=fixture.panel_uuids[index],
+                jury_date=fixture.inputs.panel_dates[index].jury_date,
+                start_minute=600 + 10 * index,
+                end_minute=610 + 10 * index,
+                source_lesson_uuid=fixture.lesson_uuids[index],
+                student_person_uuid=fixture.inputs.accompanist_assignments[index].student_person_uuid,
+                pianist_person_uuid=fixture.pianist_uuids[0],
+            )
+            for index in range(3)
+        )
+        self.assertEqual(self._changes(entries, fixture.inputs), 0)
+        self.assertEqual(self._changes((entries[0], entries[2]), fixture.inputs), 1)
+        next_day = replace(entries[2], jury_date=entries[2].jury_date + timedelta(days=1))
+        self.assertEqual(self._changes((entries[0], next_day), fixture.inputs), 0)
+
+    def test_breaks_and_student_bookings_remain_hard_constraints(self):
+        inputs = self.fixture.inputs
+        timing = replace(inputs.panel_timings[0], periodic_break=PeriodicBreakConfiguration(2, 12))
+        student = inputs.accompanist_assignments[0].student_person_uuid
+        facts = tuple(
+            replace(fact, student_person_uuid=student) if index == 6 else fact
+            for index, fact in enumerate(inputs.accompanist_assignments)
+        )
+        entries = tuple(
+            replace(entry, student_person_uuid=student) if index == 6 else entry
+            for index, entry in enumerate(inputs.jury_lesson_entries)
+        )
+        inputs = replace(
+            inputs,
+            panel_timings=(timing, inputs.panel_timings[1]),
+            accompanist_assignments=facts,
+            jury_lesson_entries=entries,
+        )
+        result = self.optimizer.optimize(inputs)
+        self.assertFalse(_has_shared_pianist_overlap(result.scheduled_lessons))
+        self.assertFalse(_outside_availability(result.scheduled_lessons, inputs.pianist_availability_windows))
+        same_student = sorted(
+            (entry for entry in result.scheduled_lessons if entry.student_person_uuid == student),
+            key=lambda entry: entry.start_minute,
+        )
+        self.assertEqual(len(same_student), 2)
+        self.assertLessEqual(same_student[0].end_minute, same_student[1].start_minute)
+        panel_events = sorted(
+            (entry for entry in result.schedule_entries if entry.panel_uuid == timing.panel_uuid),
+            key=lambda entry: entry.start_minute,
+        )
+        count = 0
+        for event in panel_events:
+            if isinstance(event, BreakEntry):
+                self.assertEqual(count, 2)
+                count = 0
+            else:
+                self.assertLess(count, 2)
+                count += 1
+
+    def test_search_repairs_more_than_three_independent_room_switch_patterns(self):
+        panels = [
+            {"earliest": 600, "length": 12, "room": "A" if index % 2 == 0 else "B"}
+            for index in range(8)
+        ]
+        lessons = []
+        for index in range(4):
+            panel, pianist = 2 * index, 2 * index
+            lessons.extend([
+                (panel, pianist), (panel, pianist), (panel, pianist + 1), (panel, pianist),
+                (panel + 1, None), (panel + 1, None), (panel + 1, pianist), (panel + 1, pianist),
+            ])
+        fixture = make_custom_fixture(
+            "independent-room-switches",
+            panels=panels,
+            lessons=lessons,
+            availability={index: [(600, 660)] for index in range(8)},
+        )
+        inputs = fixture.inputs
+        windows = {}
+        for window in inputs.pianist_availability_windows:
+            windows.setdefault((window.pianist_person_uuid, window.jury_date), []).append(window)
+        context = _Context(
+            timings_by_panel={timing.panel_uuid: timing for timing in inputs.panel_timings},
+            dates_by_panel={panel.panel_uuid: panel.jury_date for panel in inputs.panel_dates},
+            lessons_by_panel={},
+            windows_by_person_date=windows,
+        )
+        starts = (600, 612, 624, 636, 600, 612, 624, 648)
+        entries = tuple(
+            ScheduledLesson(
+                panel_uuid=entry.panel_uuid,
+                jury_date=inputs.panel_dates[0].jury_date,
+                start_minute=starts[index % 8],
+                end_minute=starts[index % 8] + 12,
+                source_lesson_uuid=fact.source_lesson_uuid,
+                student_person_uuid=fact.student_person_uuid,
+                pianist_person_uuid=fact.assigned_pianist.person_uuid if fact.assigned_pianist else None,
+            )
+            for index, (fact, entry) in enumerate(zip(inputs.accompanist_assignments, inputs.jury_lesson_entries))
+        )
+        original = _Run(entries, (), (), ())
+        original_score = self.optimizer._score(context, original)
+        result = self.optimizer._improve_room_changes(context, _Candidate({}, original, original_score))
+
+        self.assertEqual(original_score[3], 12)
+        self.assertEqual(result.score[3], 4)
+        self.assertEqual(result.score[:3], original_score[:3])
+        self.assertFalse(_has_shared_pianist_overlap(result.run.schedule_entries))
+        self.assertFalse(_outside_availability(result.run.schedule_entries, inputs.pianist_availability_windows))
 
 
 def _has_shared_pianist_overlap(entries):
