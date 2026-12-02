@@ -77,9 +77,12 @@ The Tauri bundle identifier is `com.matthysmusic.schedulingmaestro`. It is perma
 The `Build desktop apps` workflow builds the application natively on Linux,
 macOS, and Windows for pull requests and pushes to `main`, version tags, and
 manual runs. Each run uploads a Linux artifact containing the AppImage and
-`.deb`, a macOS `.dmg`, and a Windows NSIS executable. The workflow builds
-unsigned development artifacts; release signing and notarization must be added
-separately before commercial distribution.
+`.deb`, a macOS `.dmg`, and a Windows NSIS executable. When the workflow is
+triggered by a pushed version tag, it also creates a GitHub Release named for
+the tag and attaches all platform installers. Rerunning a tagged workflow
+updates the release assets. The workflow builds unsigned development artifacts;
+release signing and notarization must be added separately before commercial
+distribution.
 
 ### Updating the Tauri app icon
 
