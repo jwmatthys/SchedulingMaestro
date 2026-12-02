@@ -72,6 +72,15 @@ The Tauri `beforeBuildCommand` builds the frontend and PyInstaller executable, t
 
 The Tauri bundle identifier is `com.matthysmusic.schedulingmaestro`. It is permanent: it keys the app's data directory, OS signing/notarization, and Microsoft Store/macOS registrations, so do not change it after release. The development version remains `0.0.0`. A provisional Scheduling Maestro icon is generated from `src-tauri/icons/source.svg`; it is separate from the Vite favicon and should receive product-design review before public beta.
 
+## GitHub Actions Desktop Builds
+
+The `Build desktop apps` workflow builds the application natively on Linux,
+macOS, and Windows for pull requests and pushes to `main`, version tags, and
+manual runs. Each run uploads a Linux artifact containing the AppImage and
+`.deb`, a macOS `.dmg`, and a Windows NSIS executable. The workflow builds
+unsigned development artifacts; release signing and notarization must be added
+separately before commercial distribution.
+
 ### Updating the Tauri app icon
 
 Edit `src-tauri/icons/source.svg` for the app icon artwork. Keep the source square and at least 512 × 512 pixels. From `webapp/frontend`, regenerate the platform icon files with the Tauri CLI:
