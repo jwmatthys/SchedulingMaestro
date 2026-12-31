@@ -1,13 +1,13 @@
 {
   "name": "frontend",
   "private": true,
-  "version": "0.0.0",
+  "version": "0.3.0",
   "description": "Desktop scheduling application for university music programs",
   "homepage": "https://github.com/jwmatthys/pianist-scheduling",
-  "desktopName": "pianist-scheduling",
+  "desktopName": "Scheduling Maestro",
   "author": {
-    "name": "Scheduling Maestro",
-    "email": "support@pianistscheduling.local"
+    "name": "Joel Matthys",
+    "email": "support@matthysmusic.com"
   },
   "type": "module",
   "main": "electron/main.cjs",

@@ -7,7 +7,7 @@ export default defineConfig({
   base: './',
   build: {
     assetsInlineLimit: (filePath) => (
-      !filePath.endsWith("default-theme.png") && !filePath.endsWith("dark-theme.png")
+      !filePath.endsWith("maestro-daylight.png") && !filePath.endsWith("maestro-midnight.png")
     ),
   },
   server: {

@@ -22,7 +22,7 @@ import {
 import { initializeTheme } from "./themeRuntime";
 
 const themeCss = readFileSync(join(process.cwd(), "src", "theme", "theme.css"), "utf8");
-const defaultThemePng = new Uint8Array(readFileSync(join(process.cwd(), "src", "theme", "default-theme.png")));
+const defaultThemePng = new Uint8Array(readFileSync(join(process.cwd(), "src", "theme", "maestro-daylight.png")));
 
 const palette: ThemePalette = {
   primary: "#112233",

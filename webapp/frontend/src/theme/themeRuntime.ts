@@ -1,5 +1,5 @@
-import defaultThemePngUrl from "./default-theme.png?url";
-import darkThemePngUrl from "./dark-theme.png?url";
+import defaultThemePngUrl from "./maestro-daylight.png?url";
+import darkThemePngUrl from "./maestro-midnight.png?url";
 import { getLocalPreference, setLocalPreference } from "../lib/platform";
 import { parseThemePalettePng } from "./pngPalette";
 import { DEFAULT_THEME_PALETTE, type ThemePalette } from "./ThemePalette";

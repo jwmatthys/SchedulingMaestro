@@ -6,8 +6,8 @@ import { parseThemePalettePng } from "./pngPalette";
 import { activateTheme, initializeTheme } from "./themeRuntime";
 import { validateThemeAccessibility } from "./themeValidation";
 
-const defaultPng = new Uint8Array(readFileSync(join(process.cwd(), "src", "theme", "default-theme.png")));
-const darkPng = new Uint8Array(readFileSync(join(process.cwd(), "src", "theme", "dark-theme.png")));
+const defaultPng = new Uint8Array(readFileSync(join(process.cwd(), "src", "theme", "maestro-daylight.png")));
+const darkPng = new Uint8Array(readFileSync(join(process.cwd(), "src", "theme", "maestro-.png")));
 
 describe("theme runtime", () => {
   it("loads both built-in PNG themes and validates their accessibility", () => {

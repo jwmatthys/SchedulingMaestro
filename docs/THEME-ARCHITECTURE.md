@@ -232,7 +232,7 @@ Themes are ordinary local application assets.
 The theme subsystem defines `ThemePalette` in
 `webapp/frontend/src/theme/ThemePalette.ts`. It contains exactly the ten base
 colors listed above. The default palette PNG is bundled at
-`webapp/frontend/src/theme/default-theme.png` and reproduces the built-in
+`webapp/frontend/src/theme/maestro-daylight.png` and reproduces the built-in
 palette. The model's built-in values remain the fallback if the asset cannot be
 loaded or validated.
 
@@ -279,8 +279,7 @@ modal dialog with Default Theme, Dark Theme, and Custom Theme options. Each
 choice shows a palette preview strip and indicates the active theme. The native
 dialog provides keyboard focus handling and Escape-to-close behavior.
 
-The bundled default and dark theme PNGs are loaded locally through the same
-parser and accessibility validator. The dark theme uses these ten base values:
+The bundled default and dark theme PNGs are based on the color palette of the icon and splash screen and are loaded locally through the same parser and accessibility validator. The optional navy dark theme uses these ten base values:
 
 | Palette value | Dark theme |
 |---|---|
