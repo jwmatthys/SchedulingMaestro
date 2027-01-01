@@ -1,17 +1,17 @@
 :root {
   color-scheme: light;
 
-  --theme-primary: #1f4e79;
-  --theme-accent: #2e75b6;
-  --theme-background: #f4f6f9;
+  --theme-primary: #00666b;
+  --theme-accent: #872c55;
+  --theme-background: #f3f6f7;
   --theme-surface: #ffffff;
-  --theme-text: #1f2933;
-  --theme-text-muted: #6b7280;
+  --theme-text: #182534;
+  --theme-text-muted: #526272;
   --theme-text-muted-readable: color-mix(in srgb, var(--theme-text-muted) 97%, var(--theme-text));
-  --theme-border: #858b96;
-  --theme-success: #2e7d32;
-  --theme-warning: #b7791f;
-  --theme-error: #c53030;
+  --theme-border: #7b8794;
+  --theme-success: #176b46;
+  --theme-warning: #875000;
+  --theme-error: #a12642;
 
   --theme-secondary: var(--theme-accent);
   --theme-info: var(--theme-primary);

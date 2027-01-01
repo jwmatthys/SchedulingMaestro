@@ -1,6 +1,6 @@
 import { useRef, useState } from "react";
 import { chooseLocalFile } from "../lib/platform";
-import { DARK_THEME_PALETTE, DEFAULT_THEME_PALETTE } from "../theme/ThemePalette";
+import { DARK_THEME_PALETTE, DEFAULT_THEME_PALETTE, HIGH_CONTRAST_THEME_PALETTE } from "../theme/ThemePalette";
 import { parseThemePalettePng } from "../theme/pngPalette";
 import { useTheme } from "../theme/ThemeContext";
 import { validateThemeAccessibility, validateThemePalette } from "../theme/themeValidation";
@@ -112,6 +112,13 @@ export function ThemeDialog() {
               active={selection.id === "dark"}
               disabled={busy}
               onClick={() => void selectTheme({ id: "dark" })}
+            />
+            <ThemeOption
+              name="High Contrast Theme"
+              palette={HIGH_CONTRAST_THEME_PALETTE}
+              active={selection.id === "high-contrast"}
+              disabled={busy}
+              onClick={() => void selectTheme({ id: "high-contrast" })}
             />
             <ThemeOption
               name="Custom Theme"

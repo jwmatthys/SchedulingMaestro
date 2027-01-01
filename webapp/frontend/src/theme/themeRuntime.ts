@@ -1,5 +1,6 @@
 import defaultThemePngUrl from "./maestro-daylight.png?url";
 import darkThemePngUrl from "./maestro-midnight.png?url";
+import highContrastThemePngUrl from "./maestro-high-contrast.png?url";
 import { getLocalPreference, setLocalPreference } from "../lib/platform";
 import { parseThemePalettePng } from "./pngPalette";
 import { DEFAULT_THEME_PALETTE, type ThemePalette } from "./ThemePalette";
@@ -16,8 +17,16 @@ import {
 
 const THEME_PREFERENCE_KEY = "scheduling-maestro.theme";
 
+export type BuiltInThemeId = "default" | "dark" | "high-contrast";
+
+const BUILT_IN_THEME_URLS: Record<BuiltInThemeId, string> = {
+  default: defaultThemePngUrl,
+  dark: darkThemePngUrl,
+  "high-contrast": highContrastThemePngUrl,
+};
+
 export type ThemeSelection =
-  | { id: "default" | "dark" }
+  | { id: BuiltInThemeId }
   | { id: "custom"; palette: ThemePalette };
 
 export interface ActiveTheme {
@@ -31,7 +40,7 @@ export interface ThemeInitializationResult extends ActiveTheme {
 }
 
 export interface InitializeThemeOptions {
-  loadPng?: (themeId: "default" | "dark") => Promise<ArrayBuffer | Uint8Array>;
+  loadPng?: (themeId: BuiltInThemeId) => Promise<ArrayBuffer | Uint8Array>;
   target?: Pick<CSSStyleDeclaration, "setProperty">;
   root?: Pick<HTMLElement, "setAttribute">;
   readPreference?: () => string | null;
@@ -40,7 +49,7 @@ export interface InitializeThemeOptions {
 }
 
 export interface ActivateThemeOptions {
-  loadPng?: (themeId: "default" | "dark") => Promise<ArrayBuffer | Uint8Array>;
+  loadPng?: (themeId: BuiltInThemeId) => Promise<ArrayBuffer | Uint8Array>;
   target?: Pick<CSSStyleDeclaration, "setProperty">;
   root?: Pick<HTMLElement, "setAttribute">;
   writePreference?: (value: string) => void;
@@ -109,7 +118,7 @@ export function parseStoredSelection(value: string): ThemeSelection {
     throw new TypeError("Saved theme preference is not a valid object.");
   }
   const stored = parsed as Record<string, unknown>;
-  if (stored.version !== 1 || (stored.id !== "default" && stored.id !== "dark" && stored.id !== "custom")) {
+  if (stored.version !== 1 || (stored.id !== "default" && stored.id !== "dark" && stored.id !== "high-contrast" && stored.id !== "custom")) {
     throw new TypeError("Saved theme preference has an unsupported format.");
   }
   if (stored.id === "custom") {
@@ -126,13 +135,13 @@ export function parseStoredSelection(value: string): ThemeSelection {
 
 async function loadSelectionPalette(
   selection: ThemeSelection,
-  loadPng?: (themeId: "default" | "dark") => Promise<ArrayBuffer | Uint8Array>,
+  loadPng?: (themeId: BuiltInThemeId) => Promise<ArrayBuffer | Uint8Array>,
 ): Promise<ThemePalette> {
   if (selection.id === "custom") return validateAccessiblePalette(selection.palette);
 
   const png = loadPng
     ? await loadPng(selection.id)
-    : await fetchThemePng(selection.id === "dark" ? darkThemePngUrl : defaultThemePngUrl);
+    : await fetchThemePng(BUILT_IN_THEME_URLS[selection.id]);
   return validateAccessiblePalette(parseThemePalettePng(png));
 }
 

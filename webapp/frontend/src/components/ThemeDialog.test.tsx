@@ -1,13 +1,16 @@
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import { zlibSync } from "fflate";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { DEFAULT_THEME_PALETTE } from "../theme/ThemePalette";
+import { parseThemePalettePng } from "../theme/pngPalette";
 import { ThemeDialog } from "./ThemeDialog";
 
 const mocks = vi.hoisted(() => ({
   activate: vi.fn(),
   chooseLocalFile: vi.fn(),
-  selectionId: "default" as "default" | "dark" | "custom",
+  selectionId: "default" as "default" | "dark" | "high-contrast" | "custom",
   palette: {
     primary: "#1F4E79",
     accent: "#2E75B6",
@@ -59,6 +62,7 @@ describe("ThemeDialog", () => {
     expect(screen.getByRole("dialog", { name: "Theme" }).hasAttribute("open")).toBe(true);
     expect(screen.getByRole("button", { name: "Default Theme Active" }).getAttribute("aria-pressed")).toBe("true");
     expect(screen.getByRole("button", { name: "Dark Theme" }).getAttribute("aria-pressed")).toBe("false");
+    expect(screen.getByRole("button", { name: "High Contrast Theme" }).getAttribute("aria-pressed")).toBe("false");
     expect(screen.getByRole("button", { name: "Custom Theme" })).not.toBeNull();
     expect(screen.getByRole("button", { name: "Upload Custom Theme" })).not.toBeNull();
     expect(screen.getAllByLabelText("Theme options")).toHaveLength(1);
@@ -72,6 +76,41 @@ describe("ThemeDialog", () => {
     fireEvent.click(screen.getByRole("button", { name: "Dark Theme" }));
 
     await waitFor(() => expect(mocks.activate).toHaveBeenCalledWith({ id: "dark" }));
+  });
+
+  it("activates the high contrast theme", async () => {
+    render(<ThemeDialog />);
+    fireEvent.click(screen.getByRole("button", { name: "Choose theme" }));
+    fireEvent.click(screen.getByRole("button", { name: "High Contrast Theme" }));
+
+    await waitFor(() => expect(mocks.activate).toHaveBeenCalledWith({ id: "high-contrast" }));
+  });
+
+  it("indicates when the high contrast theme is active", () => {
+    mocks.selectionId = "high-contrast";
+    render(<ThemeDialog />);
+    fireEvent.click(screen.getByRole("button", { name: "Choose theme" }));
+
+    expect(screen.getByRole("button", { name: "High Contrast Theme Active" }).getAttribute("aria-pressed")).toBe("true");
+  });
+
+  it.each([
+    ["Default Theme Active", "maestro-daylight.png"],
+    ["Dark Theme", "maestro-midnight.png"],
+    ["High Contrast Theme", "maestro-high-contrast.png"],
+  ])("previews the colors applied by %s", (name, filename) => {
+    const png = readFileSync(join(process.cwd(), "src", "theme", filename));
+    const palette = parseThemePalettePng(new Uint8Array(png));
+    const colorProbe = document.createElement("span");
+    const expectedColors = Object.values(palette).map((color) => {
+      colorProbe.style.backgroundColor = color;
+      return colorProbe.style.backgroundColor;
+    });
+
+    render(<ThemeDialog />);
+    fireEvent.click(screen.getByRole("button", { name: "Choose theme" }));
+    const swatches = screen.getByRole("button", { name }).querySelectorAll<HTMLSpanElement>(".theme-preview span");
+    expect(Array.from(swatches, (swatch) => swatch.style.backgroundColor)).toEqual(expectedColors);
   });
 
   it("shows a custom palette preview only after a custom theme is active", () => {

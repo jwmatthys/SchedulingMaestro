@@ -7,7 +7,9 @@ export default defineConfig({
   base: './',
   build: {
     assetsInlineLimit: (filePath) => (
-      !filePath.endsWith("maestro-daylight.png") && !filePath.endsWith("maestro-midnight.png")
+      !filePath.endsWith("maestro-daylight.png") &&
+      !filePath.endsWith("maestro-midnight.png") &&
+      !filePath.endsWith("maestro-high-contrast.png")
     ),
   },
   server: {

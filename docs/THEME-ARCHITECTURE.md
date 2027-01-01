@@ -275,24 +275,20 @@ being sampled incorrectly.
 ## Startup and Theme Selection
 
 The dashboard provides a fixed lower-right Theme button that opens a native
-modal dialog with Default Theme, Dark Theme, and Custom Theme options. Each
+modal dialog with Default Theme, Dark Theme, High Contrast Theme, and Custom
+Theme options. Each
 choice shows a palette preview strip and indicates the active theme. The native
 dialog provides keyboard focus handling and Escape-to-close behavior.
 
-The bundled default and dark theme PNGs are based on the color palette of the icon and splash screen and are loaded locally through the same parser and accessibility validator. The optional navy dark theme uses these ten base values:
-
-| Palette value | Dark theme |
-|---|---|
-| `primary` | `#80BFFF` |
-| `accent` | `#62A3E8` |
-| `background` | `#111820` |
-| `surface` | `#1B2633` |
-| `text` | `#F2F4F7` |
-| `textMuted` | `#B4BFCC` |
-| `border` | `#78889B` |
-| `success` | `#67D391` |
-| `warning` | `#FFD166` |
-| `error` | `#FF7B7B` |
+The bundled default (Maestro Daylight) and dark (Maestro Midnight) PNGs are
+based on the icon and splash screen and are loaded locally through the same
+parser and accessibility validator. Their palette values also determine the
+selector previews. The default palette is mirrored in the startup CSS and
+fallback, so it remains consistent if the image cannot be loaded. The older
+navy palette PNGs remain in the source tree and can be imported as custom themes.
+The bundled High Contrast Theme uses a black background, near-black surfaces,
+and bright text and status colors. It is an optional dark theme; existing
+preferences and the default theme are unchanged.
 
 Custom themes are selected from local PNG files, parsed in the frontend, and
 applied immediately only after structure and accessibility checks pass.
@@ -344,15 +340,18 @@ A palette that produces unreadable UI is invalid.
 
 The current validator checks 4.5:1 contrast for normal-size text and 3:1 for
 focus indicators and borders. It checks warning and error foregrounds against
-their derived soft backgrounds as well as surfaces. Both built-in palettes
+their derived soft backgrounds as well as surfaces. All built-in palettes
 must pass these checks. Custom palettes that fail are rejected before
 application; invalid saved selections produce a structured fallback warning.
+The High Contrast Theme additionally tests body, muted and primary text, and
+status-message foregrounds at 7:1 or higher; Availability Window cell labels
+are tested at 4.5:1 or higher.
 
 ---
 
 # Future Theme Expansion
 
-The dashboard selector currently supports Default, Dark, and one active Custom
+The dashboard selector currently supports Default, Dark, High Contrast, and one active Custom
 palette. Future work may add bundled themes and richer theme management while
 continuing to use the same ten-color contract, local validation, and storage
 boundary. Editing palettes in-app, sharing themes, and downloading theme
@@ -400,4 +399,4 @@ Preserve current visual appearance until theme switching is intentionally introd
 
 ## Availability Cell Contrast
 
-Available and Tentative scheduling cells (`.slot-available`, `.slot-tentative`) use the derived tokens `--status-available-cell` and `--status-tentative-cell` (a 40% mix of Success/Warning with Surface) plus a 2px inner outline in the status color. The outline provides the 3:1 non-text boundary against the surface (WCAG 1.4.11) and the fill keeps legend text above 4.5:1 in both built-in themes; `availabilityCellContrast.test.ts` enforces both. The softer `*-soft` tokens remain for banners and row tints.
+Available and Tentative scheduling cells (`.slot-available`, `.slot-tentative`) use the derived tokens `--status-available-cell` and `--status-tentative-cell` (a 40% mix of Success/Warning with Surface) plus a 2px inner outline in the status color. The outline provides the 3:1 non-text boundary against the surface (WCAG 1.4.11) and the fill keeps legend text above 4.5:1 in all built-in themes; `availabilityCellContrast.test.ts` enforces both. The softer `*-soft` tokens remain for banners and row tints.
