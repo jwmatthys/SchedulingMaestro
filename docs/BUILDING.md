@@ -70,7 +70,7 @@ npm run tauri:build
 
 The Tauri `beforeBuildCommand` builds the frontend and PyInstaller executable, then Tauri bundles both. The build hook produces `pianist-scheduling-api-<Rust-target-triple>` (`.exe` is added on Windows) under `webapp/backend/dist`, matching the `externalBin` source path in `src-tauri/tauri.conf.json`. Tauri strips the target suffix when staging the executable beside the app binary. The build hook reads `TAURI_ENV_TARGET_TRIPLE` when Tauri supplies it, verifies it matches the local Rust host triple, and rejects cross-target PyInstaller builds. Build natively for each target: Windows x86_64 (`x86_64-pc-windows-msvc`), macOS Apple Silicon (`aarch64-apple-darwin`), macOS Intel (`x86_64-apple-darwin`), and Linux (for this host, `x86_64-unknown-linux-gnu`). End users do not need Python, Node, Rust, or a separately installed server. Native targets currently include Linux `.deb`/AppImage, macOS `.dmg`, and Windows NSIS. No signing or notarization is configured.
 
-The Tauri bundle identifier is `com.matthysmusic.schedulingmaestro`. It is permanent: it keys the app's data directory, OS signing/notarization, and Microsoft Store/macOS registrations, so do not change it after release. The development version remains `0.0.0`. A provisional Scheduling Maestro icon is generated from `src-tauri/icons/source.svg`; it is separate from the Vite favicon and should receive product-design review before public beta.
+The Tauri bundle identifier is `com.matthysmusic.schedulingmaestro`. It is permanent: it keys the app's data directory, OS signing/notarization, and Microsoft Store/macOS registrations, so do not change it after release. A provisional Scheduling Maestro icon is generated from `src-tauri/icons/source.svg`; it is separate from the Vite favicon and should receive product-design review before public beta.
 
 ## GitHub Actions Desktop Builds
 
@@ -80,9 +80,31 @@ manual runs. Each run uploads a Linux artifact containing the AppImage and
 `.deb`, a macOS `.dmg`, and a Windows NSIS executable. When the workflow is
 triggered by a pushed version tag, it also creates a GitHub Release named for
 the tag and attaches all platform installers. Rerunning a tagged workflow
-updates the release assets. The workflow builds unsigned development artifacts;
-release signing and notarization must be added separately before commercial
-distribution.
+replaces assets with matching filenames but does not remove differently named
+assets. The workflow builds unsigned development artifacts; release signing
+and notarization must be added separately before commercial distribution.
+
+### Release versions
+
+Before creating and pushing a release tag, set the same version in
+`webapp/frontend/src-tauri/tauri.conf.json` and
+`webapp/frontend/package.json`, update `webapp/frontend/package-lock.json`,
+and commit those changes. For example, version `0.3.1` corresponds to tag
+`v0.3.1`. Verify the tag points to the commit containing those versions.
+
+Tauri uses the version in `tauri.conf.json` for its installer filenames and
+application bundle; the workflow uses the tag for the GitHub Release name and
+uploads the generated files without renaming them. Changing only `package.json`
+or the tag therefore does not change the Tauri installer version. The workflow
+does not currently check that these versions match.
+
+If a tag already produced installers with the wrong version, the safest
+correction is to commit the version fix and create a new release with a new
+tag. Rerunning the original workflow builds the original tagged commit and
+will not pick up a later fix. Replacing an existing tag instead requires
+moving it to the corrected commit and running a new build from that commit;
+coordinate this carefully because others may already have fetched the old tag.
+Remove incorrectly named assets from the release after uploading replacements.
 
 ### Updating the Tauri app icon
 
